@@ -1,0 +1,63 @@
+{
+  "name": "@libresign/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript client for the LibreSign API",
+  "license": "AGPL-3.0-or-later",
+  "author": "LibreCode coop",
+  "homepage": "https://github.com/LibreSign/sdk-typescript#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LibreSign/sdk-typescript.git"
+  },
+  "bugs": "https://github.com/LibreSign/sdk-typescript/issues",
+  "keywords": [
+    "libresign",
+    "nextcloud",
+    "digital-signature",
+    "pdf"
+  ],
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "COPYING"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "generate": "sh scripts/generate.sh",
+    "typecheck": "tsc --noEmit",
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+    "test": "tsx --test test/*.test.ts",
+    "test:package": "node scripts/test-package.mjs",
+    "prepublishOnly": "npm run build",
+    "test:live": "tsx test/live.ts"
+  },
+  "dependencies": {
+    "axios": "^1.22.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.8.3"
+  }
+}
