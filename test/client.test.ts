@@ -89,3 +89,45 @@ test('uploads files as multipart', async () => {
 	await client.documents.fileUpload({ name: 'contract', file: new File(['%PDF'], 'contract.pdf') })
 	assert.ok(requests[0].data instanceof FormData)
 })
+
+/** Field names in the order they are sent; the DOM typings do not declare FormData as iterable */
+const fieldNames = (data: FormData) => Array.from(data as unknown as Iterable<[string, unknown]>, ([name]) => name)
+
+test('sends the upload fields under the names the server reads', async () => {
+	const { client, requests } = fake()
+	await client.documents.fileUpload({
+		name: 'batch',
+		settings: { folderName: 'contracts' },
+		expectedFilesCount: '2',
+		files: [new File(['a'], 'a.pdf'), new File(['b'], 'b.pdf')],
+	})
+	const data = requests[0].data as FormData
+	// Order matters: PHP drops the parts over max_file_uploads from the end.
+	assert.deepEqual(fieldNames(data), ['name', 'settings', 'expectedFilesCount', 'files[]', 'files[]'])
+	assert.equal(data.get('name'), 'batch')
+	assert.equal(data.get('expectedFilesCount'), '2')
+	assert.equal(data.getAll('files[]').length, 2)
+	const settings = data.get('settings') as File
+	assert.equal(settings.type, 'application/json')
+	assert.deepEqual(JSON.parse(await settings.text()), { folderName: 'contracts' })
+})
+
+test('sends a single document in the file field and leaves out what the caller omitted', async () => {
+	const { client, requests } = fake()
+	await client.documents.fileUpload({ file: new File(['%PDF'], 'contract.pdf') })
+	assert.deepEqual(fieldNames(requests[0].data as FormData), ['file'])
+})
+
+test('exposes the six multipart operations of the contract', () => {
+	const { client } = fake()
+	for (const operation of [
+		client.identity.accountUploadPfx,
+		client.verification.fileValidateBinary,
+		client.documents.fileUpload,
+		client.documents.fileAddFileToEnvelope,
+		client.appearance.adminSignatureBackgroundSave,
+		client.certificates.adminSaveCertificatePolicy,
+	]) {
+		assert.equal(typeof operation, 'function')
+	}
+})
