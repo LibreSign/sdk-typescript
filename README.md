@@ -56,9 +56,39 @@ try {
   `message`, `body` and `code`.
 - **Axios options**: pass `axios: { timeout: 10_000 }` to `createClient`.
 
+### Uploading several documents
+
+`documents.fileUpload` sends `multipart/form-data`: `file` for one document,
+`files` (sent as `files[]`) for several, plus the optional `name`, `settings`
+and `expectedFilesCount`.
+
+PHP discards, without any error, the parts that go over `max_file_uploads`
+(20 by default). The generated client sends `settings` as a JSON part with a
+file name, so it takes one of those slots. To avoid losing documents silently:
+
+- Always send `expectedFilesCount` (a string, such as `String(files.length)`),
+  so the server rejects an incomplete batch with a 422.
+- Send `settings`, even as `{}`, when uploading a batch. Without it the server
+  cannot tell empty settings from settings that PHP dropped, and rejects
+  batches that fill the limit.
+- Keep batches below the limit (19 documents with the default of 20) or upload
+  in several requests.
+
+```ts
+await unwrap(libresign.documents.fileUpload({
+	name: 'Batch',
+	settings: {},
+	expectedFilesCount: String(files.length),
+	files,
+}))
+```
+
+This follows the `upload` route of LibreSign and has not been exercised against
+a live server limit yet.
+
 ## Develop
 
-Needs Docker to build the code generator.
+Needs Docker to run the code generator.
 
 ```sh
 npm ci
@@ -74,22 +104,55 @@ npm run test:package
 
 ### Update the API contract
 
-Copy `openapi-full.json` from LibreSign to `openapi/`, record its commit and
-SHA-256 in `openapi/source.json`, then run `npm run generate`.
+Take `openapi-full.json` from the `main` branch of LibreSign, without editing
+it, and record the commit and its SHA-256 in `openapi/source.json`:
+
+```sh
+commit=$(gh api repos/LibreSign/libresign/commits/main --jq .sha)
+gh api -H 'Accept: application/vnd.github.raw' \
+  "repos/LibreSign/libresign/contents/openapi-full.json?ref=$commit" > openapi/openapi-full.json
+shasum -a 256 openapi/openapi-full.json   # copy into source.json together with $commit
+npm run generate
+```
+
+`npm test` fails when `openapi-full.json` does not match the hash in
+`source.json`.
 
 ### Code generator
 
-The client is generated with
-[LibreSign's fork of OpenAPI Generator](https://github.com/LibreSign/openapi-generator),
-pinned by commit in [generator/Dockerfile](generator/Dockerfile). The fork adds
-`generateAnyOfAsUnion`, proposed upstream in
-[OpenAPITools/openapi-generator#25744](https://github.com/OpenAPITools/openapi-generator/pull/25744).
+The client is generated with the LibreSign fork of OpenAPI Generator, the same
+image LibreSign uses in `tests/sdk-generation/generate.sh`, pinned by digest in
+[scripts/generate.sh](scripts/generate.sh):
+
+```
+ghcr.io/libresign/openapi-generator-cli@sha256:e47db9e75af65e8a36852017b9b6c16cc804366fdcbceabb4969734d998e0559
+```
+
+It is built from commit `155b511fed32` of the `libresign/release` branch of
+[LibreSign/openapi-generator](https://github.com/LibreSign/openapi-generator)
+(version `7.29.0-SNAPSHOT`): upstream plus the `generateAnyOfAsUnion` option of
+`typescript-axios`, merged in
+[OpenAPITools/openapi-generator#25744](https://github.com/OpenAPITools/openapi-generator/pull/25744)
+but not in a release yet. `npm run generate` fails if the option has no effect.
+Move to the official image when a release includes it.
+
+## Provenance
+
+- The contract is recorded in [openapi/source.json](openapi/source.json), which
+  is published with the package: LibreSign repository, commit and SHA-256 of
+  `openapi-full.json`.
+- The generator is the image digest above.
+- Releases are published from GitHub Actions with
+  [npm provenance](https://docs.npmjs.com/generating-provenance-statements),
+  which links each version to the commit and workflow that built it.
 
 ## Release
 
-1. Set the version in `package.json`.
-2. Publish a GitHub release tagged `v<version>`. The
-   [publish workflow](.github/workflows/npm-publish.yml) sends it to npm.
+1. Set the version in `package.json` and merge it into `main`.
+2. Push the tag `v<version>` (for example `v0.1.0`). The
+   [publish workflow](.github/workflows/npm-publish.yml) checks that the tag
+   matches the version, runs the checks and publishes to npm with provenance.
+   It needs the `NPM_TOKEN` secret of the repository.
 
 ## License
 
