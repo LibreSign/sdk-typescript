@@ -3,16 +3,18 @@
   - SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
-# @libresign/sdk
+# @libresign/sdk-typescript
 
 TypeScript client for the [LibreSign](https://github.com/LibreSign/libresign) API.
 
-> Version 0.x: the API of this package can change between minor versions.
+> **Alpha.** Versions `0.0.1-alpha.N` are test builds of the SDK, generated from the
+> `main` branch of LibreSign, and can change without notice. Install them with the
+> `alpha` tag. Releases generated from a LibreSign tag come after the tests pass.
 
 ## Install
 
 ```sh
-npm install @libresign/sdk
+npm install @libresign/sdk-typescript@alpha
 ```
 
 Requires Node.js 20 or later, or a browser.
@@ -20,7 +22,7 @@ Requires Node.js 20 or later, or a browser.
 ## Use
 
 ```ts
-import { createClient, unwrap, LibreSignError } from '@libresign/sdk'
+import { createClient, unwrap, LibreSignError } from '@libresign/sdk-typescript'
 import { readFile } from 'node:fs/promises'
 
 const libresign = createClient({
@@ -149,10 +151,15 @@ Move to the official image when a release includes it.
 ## Release
 
 1. Set the version in `package.json` and merge it into `main`.
-2. Push the tag `v<version>` (for example `v0.1.0`). The
+2. Push the tag `v<version>` (for example `v0.0.1-alpha.1`). The
    [publish workflow](.github/workflows/npm-publish.yml) checks that the tag
    matches the version, runs the checks and publishes to npm with provenance.
    It needs the `NPM_TOKEN` secret of the repository.
+
+A prerelease version (`-alpha.N`, `-beta.N`) is published under the npm tag of
+its identifier (`alpha`, `beta`) and never becomes `latest`. Only a version
+without a prerelease suffix does, and that is the point where the contract
+starts to come from a LibreSign tag instead of `main`.
 
 ## License
 
