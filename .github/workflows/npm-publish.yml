@@ -31,6 +31,7 @@ jobs:
         with:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
 
       - name: Check that the tag matches the package version
         env:
@@ -45,14 +46,13 @@ jobs:
       - run: npm run test:package
 
       # A prerelease goes under the npm tag of its identifier (alpha, beta) and
-      # never becomes latest.
+      # never becomes latest; a stable version needs a contract from a tagged
+      # LibreSign release. See scripts/npm-tag.sh.
       - name: Publish to npm
+        # Assigned on its own line: a failing script must stop the job, which a
+        # command substitution inside the npm arguments would not.
         run: |
-          version=$(node -p 'require("./package.json").version')
-          case "$version" in
-            *-*) prerelease=${version#*-}; npm_tag=${prerelease%%.*} ;;
-            *) npm_tag=latest ;;
-          esac
+          npm_tag=$(sh scripts/npm-tag.sh)
           npm publish --provenance --access public --tag "$npm_tag"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -156,10 +156,16 @@ Move to the official image when a release includes it.
    matches the version, runs the checks and publishes to npm with provenance.
    It needs the `NPM_TOKEN` secret of the repository.
 
-A prerelease version (`-alpha.N`, `-beta.N`) is published under the npm tag of
-its identifier (`alpha`, `beta`) and never becomes `latest`. Only a version
-without a prerelease suffix does, and that is the point where the contract
-starts to come from a LibreSign tag instead of `main`.
+[scripts/npm-tag.sh](scripts/npm-tag.sh) picks the npm tag and runs before the
+publish step:
+
+- A prerelease version (`-alpha.N`, `-beta.N`) is published under the npm tag of
+  its identifier (`alpha`, `beta`). The identifier `latest` is refused, so a
+  prerelease never becomes `latest`.
+- A version without a prerelease suffix becomes `latest`, and only if the
+  commit in `openapi/source.json` is tagged in the LibreSign repository. Until
+  then the contract comes from LibreSign `main` and only prereleases can be
+  published.
 
 ## License
 
