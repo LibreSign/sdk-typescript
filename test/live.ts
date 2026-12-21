@@ -53,6 +53,29 @@ await assert.rejects(
 )
 console.log('PASS: rejected upload carries the server message')
 
+const batch = [1, 2, 3].map((n) => new File([pdf], `sdk-live-batch-${n}.pdf`, { type: 'application/pdf' }))
+const envelope = await unwrap(client.documents.fileUpload({
+	name: 'SDK live batch',
+	settings: {},
+	expectedFilesCount: String(batch.length),
+	files: batch,
+}))
+assert.ok(envelope.id > 0)
+assert.equal(envelope.nodeType, 'envelope')
+// The generated FileRuntimeMetadata union does not declare filesCount (contract gap E2/E3).
+assert.equal((envelope.metadata as Record<string, unknown> | undefined)?.filesCount, batch.length)
+console.log('PASS: multipart upload of several files (files[])')
+
+await assert.rejects(
+	client.documents.fileUpload({ name: 'SDK live short batch', settings: {}, expectedFilesCount: String(batch.length + 2), files: batch }),
+	(error) => error instanceof LibreSignError && error.status === 422 && error.message !== '',
+)
+console.log('PASS: an incomplete batch is rejected with the server message')
+
+const list = await unwrap(client.documents.fileList({}))
+assert.ok(list.pagination.total >= 2)
+console.log('PASS: file list')
+
 await assert.rejects(
 	createClient({ baseUrl, auth: { username, appPassword: 'wrong' } }).identity.accountMe(),
 	(error) => error instanceof LibreSignError && error.status !== undefined && error.status >= 400,
