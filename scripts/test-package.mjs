@@ -16,8 +16,8 @@ try {
 	writeFileSync(join(directory, 'package.json'), '{"private":true}')
 	run('npm', ['install', '--silent', join(directory, filename)])
 	const check = 'if (typeof createClient({ baseUrl: "https://x.test" }).identity.accountMe !== "function") process.exit(1)'
-	run('node', ['--input-type=module', '-e', `import { createClient } from "@libresign/sdk"; ${check}`])
-	run('node', ['--input-type=commonjs', '-e', `const { createClient } = require("@libresign/sdk"); ${check}`])
+	run('node', ['--input-type=module', '-e', `import { createClient } from "@libresign/sdk-typescript"; ${check}`])
+	run('node', ['--input-type=commonjs', '-e', `const { createClient } = require("@libresign/sdk-typescript"); ${check}`])
 	console.log(`PASS: ${filename} loads as ESM and CommonJS`)
 } finally {
 	rmSync(directory, { recursive: true, force: true })

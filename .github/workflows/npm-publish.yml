@@ -44,7 +44,15 @@ jobs:
       - run: npm run build
       - run: npm run test:package
 
+      # A prerelease goes under the npm tag of its identifier (alpha, beta) and
+      # never becomes latest.
       - name: Publish to npm
-        run: npm publish --provenance --access public
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          case "$version" in
+            *-*) prerelease=${version#*-}; npm_tag=${prerelease%%.*} ;;
+            *) npm_tag=latest ;;
+          esac
+          npm publish --provenance --access public --tag "$npm_tag"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
