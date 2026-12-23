@@ -17,6 +17,8 @@ try {
 	run('npm', ['install', '--silent', join(directory, filename)])
 	const check = 'if (typeof createClient({ baseUrl: "https://x.test" }).identity.accountMe !== "function") process.exit(1)'
 	run('node', ['--input-type=module', '-e', `import { createClient } from "@libresign/sdk-typescript"; ${check}`])
+	// Tools read the package.json of their dependencies; exports must not hide it.
+	run('node', ['--input-type=commonjs', '-e', 'if (require("@libresign/sdk-typescript/package.json").name !== "@libresign/sdk-typescript") process.exit(1)'])
 	run('node', ['--input-type=commonjs', '-e', `const { createClient } = require("@libresign/sdk-typescript"); ${check}`])
 	console.log(`PASS: ${filename} loads as ESM and CommonJS`)
 } finally {
