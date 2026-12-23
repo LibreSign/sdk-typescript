@@ -15,7 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Lets npm sign the provenance statement (npm publish --provenance).
+      # Trusted publishing: npm exchanges this OIDC token for a short-lived
+      # publish credential and signs the provenance statement. No NPM_TOKEN.
       id-token: write
     steps:
       - name: Check actor permission level
@@ -54,5 +55,3 @@ jobs:
         run: |
           npm_tag=$(sh scripts/npm-tag.sh)
           npm publish --provenance --access public --tag "$npm_tag"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
