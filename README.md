@@ -106,14 +106,23 @@ npm run test:package
 
 ### Update the API contract
 
-Take `openapi-full.json` from the `main` branch of LibreSign, without editing
-it, and record the commit and its SHA-256 in `openapi/source.json`:
+Run the **Sync contract** workflow (Actions > Sync contract > Run workflow) and
+give the branch, tag or commit of LibreSign to take `openapi-full.json` from;
+the default is `main`. It copies the file without editing it, records the
+commit and its SHA-256 in `openapi/source.json`, runs `generate`, `typecheck`,
+`test`, `build` and `test:package`, and opens the pull request
+`chore/sync-contract` (or updates it when it is already open). The pull request
+lists what changed in the contract and whether the requests the SDK sends
+changed. It never bumps the version, tags or publishes.
+
+Pushes made with the workflow token do not start the CI workflow: close and
+reopen the pull request to get its checks before merging.
+
+The same copy can be done locally; it needs network access and writes
+`build/sync-summary.md` with the same summary:
 
 ```sh
-commit=$(gh api repos/LibreSign/libresign/commits/main --jq .sha)
-gh api -H 'Accept: application/vnd.github.raw' \
-  "repos/LibreSign/libresign/contents/openapi-full.json?ref=$commit" > openapi/openapi-full.json
-shasum -a 256 openapi/openapi-full.json   # copy into source.json together with $commit
+node scripts/sync-contract.mjs main   # or a tag, a branch or a commit
 npm run generate
 ```
 

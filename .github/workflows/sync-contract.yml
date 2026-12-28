@@ -1,0 +1,101 @@
+# SPDX-FileCopyrightText: 2026 LibreCode coop and contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Run by hand (Actions > Sync contract > Run workflow). Takes openapi-full.json
+# from LibreSign, runs the checks and opens the pull request `chore/sync-contract`,
+# or updates it if it is already open. It does not bump the version, tag or publish.
+name: Sync contract
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit of LibreSign to take openapi-full.json from
+        required: true
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-contract
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      # The branch push and the pull request. The token is only handed to the
+      # last step, after the dependencies are installed and the checks ran.
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - run: npm ci
+
+      - name: Copy the contract from LibreSign
+        id: sync
+        env:
+          REF: ${{ inputs.ref }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/sync-contract.mjs "$REF"
+
+      - name: Nothing to do
+        if: steps.sync.outputs.changed != 'true'
+        run: echo "::notice::openapi-full.json is already the one of ${{ steps.sync.outputs.commit }}. No pull request."
+
+      - name: Generate, typecheck, test and build
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          npm run generate
+          npm run typecheck
+          npm test
+          npm run build
+          npm run test:package
+
+      - name: Push the branch and open or update the pull request
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
+          COMMIT: ${{ steps.sync.outputs.commit }}
+        run: |
+          branch=chore/sync-contract
+          short=$(printf '%s' "$COMMIT" | cut -c1-10)
+          title="chore(openapi): sync the contract with LibreSign $REF ($short)"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -B "$branch"
+          git add openapi/openapi-full.json openapi/source.json
+          git commit -s -m "$title" -m "$(cat build/sync-summary.md)"
+          # The branch belongs to this workflow: every run rebuilds it from main.
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
+          {
+            echo "Copies \`openapi/openapi-full.json\` from LibreSign \`$REF\` (commit \`$COMMIT\`) and records the commit and its SHA-256 in \`openapi/source.json\`. No version bump, tag or publication: the release stays a separate step."
+            echo
+            echo '## What changes in the contract'
+            echo
+            cat build/sync-summary.md
+            echo
+            echo '## Verification'
+            echo
+            echo 'The workflow ran these before pushing, and all passed: `npm run generate`, `npm run typecheck`, `npm test`, `npm run build` and `npm run test:package`.'
+            echo
+            echo 'Not run: `npm run test:live`, which needs a Nextcloud instance. Pushes made with the workflow token do not start the CI workflow, so close and reopen this pull request to get its checks (DCO, reuse, test) before merging.'
+            echo
+            echo "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > build/pr-body.md
+          number=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file build/pr-body.md
+          else
+            gh pr create --base main --head "$branch" --title "$title" --body-file build/pr-body.md
+          fi
