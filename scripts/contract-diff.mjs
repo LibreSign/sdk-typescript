@@ -5,6 +5,13 @@
 // Compares two OpenAPI documents the way the SDK cares about them: whether the
 // requests it sends changed (that alters runtime behavior) or only the
 // responses it types (that alters types).
+//
+// What is compared per operation: method and path, the parameters of the path
+// item and of the operation, the request body, security and servers for the
+// request side, and the responses for the response side. Every `$ref` into
+// `#/components` is resolved first, so a change inside a referenced schema
+// marks the operations that use it. A reference that cannot be resolved (for
+// example an external file) is compared by its text only.
 
 const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']
 
@@ -18,13 +25,41 @@ function stable(value) {
 	return JSON.stringify(value)
 }
 
+const unescapePointer = (part) => part.replaceAll('~1', '/').replaceAll('~0', '~')
+
+/** Replaces every local `$ref` by what it points to. A reference back into itself is cut. */
+function resolve(node, components, stack = []) {
+	if (Array.isArray(node)) {
+		return node.map((item) => resolve(item, components, stack))
+	}
+	if (!node || typeof node !== 'object') {
+		return node
+	}
+	if (typeof node.$ref === 'string') {
+		const match = /^#\/components\/([^/]+)\/(.+)$/.exec(node.$ref)
+		const target = match && Object.hasOwn(components?.[match[1]] ?? {}, unescapePointer(match[2]))
+			? components[match[1]][unescapePointer(match[2])]
+			: undefined
+		if (target === undefined) {
+			return { $unresolved: node.$ref }
+		}
+		if (stack.includes(node.$ref)) {
+			return { $cycle: node.$ref }
+		}
+		return resolve(target, components, [...stack, node.$ref])
+	}
+	return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, resolve(value, components, stack)]))
+}
+
+/** The operationId, or the method and path for an operation that has none. */
 function operations(spec) {
 	const result = new Map()
 	for (const [path, item] of Object.entries(spec.paths ?? {})) {
 		for (const method of HTTP_METHODS) {
 			const operation = item[method]
-			if (operation?.operationId) {
-				result.set(operation.operationId, { method, path, operation })
+			if (operation && typeof operation === 'object') {
+				const named = typeof operation.operationId === 'string' && operation.operationId !== ''
+				result.set(named ? operation.operationId : `${method.toUpperCase()} ${path}`, { method, path, item, operation, named })
 			}
 		}
 	}
@@ -40,18 +75,27 @@ export function diffContracts(before, after) {
 	const requestChanged = []
 	const responseChanged = []
 	const statusChanges = []
+	const requestSide = (spec, { item, operation }) => stable(resolve([
+		item.parameters,
+		operation.parameters,
+		operation.requestBody,
+		operation.security ?? spec.security,
+		operation.servers ?? item.servers ?? spec.servers,
+	], spec.components))
+	const responseSide = (spec, { operation }) => stable(resolve(operation.responses, spec.components))
 	for (const [id, old] of a) {
 		const next = b.get(id)
 		if (!next) {
 			continue
 		}
-		if (old.method !== next.method || old.path !== next.path) {
+		const wasMoved = old.method !== next.method || old.path !== next.path
+		if (wasMoved) {
 			moved.push(id)
 		}
-		if (stable([old.operation.parameters, old.operation.requestBody]) !== stable([next.operation.parameters, next.operation.requestBody])) {
+		if (wasMoved || requestSide(before, old) !== requestSide(after, next)) {
 			requestChanged.push(id)
 		}
-		if (stable(old.operation.responses) !== stable(next.operation.responses)) {
+		if (responseSide(before, old) !== responseSide(after, next)) {
 			responseChanged.push(id)
 		}
 		const from = Object.keys(old.operation.responses ?? {}).sort()
@@ -68,9 +112,9 @@ export function diffContracts(before, after) {
 		responseChanged: responseChanged.sort(),
 		statusChanges: statusChanges.sort((x, y) => x.id.localeCompare(y.id)),
 		schemas: {
-			added: Object.keys(schemasAfter).filter((name) => !(name in schemasBefore)).sort(),
-			removed: Object.keys(schemasBefore).filter((name) => !(name in schemasAfter)).sort(),
-			changed: Object.keys(schemasBefore).filter((name) => name in schemasAfter && stable(schemasBefore[name]) !== stable(schemasAfter[name])).sort(),
+			added: Object.keys(schemasAfter).filter((name) => !Object.hasOwn(schemasBefore, name)).sort(),
+			removed: Object.keys(schemasBefore).filter((name) => !Object.hasOwn(schemasAfter, name)).sort(),
+			changed: Object.keys(schemasBefore).filter((name) => Object.hasOwn(schemasAfter, name) && stable(schemasBefore[name]) !== stable(schemasAfter[name])).sort(),
 		},
 	}
 }
@@ -85,9 +129,9 @@ export function renderSummary(diff) {
 	if (ops.removed.length) lines.push(`- **Removed** (breaking for SDK users, the generated methods disappear): ${list(ops.removed)}.`)
 	if (ops.moved.length) lines.push(`- Method or path changed: ${list(ops.moved)}.`)
 	if (diff.requestChanged.length) {
-		lines.push(`- **Request side changed** (parameters or body), which alters what the SDK sends: ${list(diff.requestChanged)}.`)
+		lines.push(`- **Request side changed**, which alters what the SDK sends: ${list(diff.requestChanged)}.`)
 	} else {
-		lines.push('- Request side unchanged for every operation present in both versions, so what the SDK sends is the same.')
+		lines.push('- Request side: no difference found in method, path, parameters, request body, security or servers, with referenced schemas resolved, for the operations present in both versions.')
 	}
 	lines.push(`- Operations whose responses changed: ${diff.responseChanged.length}.`)
 	for (const { id, from, to } of diff.statusChanges) {

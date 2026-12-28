@@ -7,9 +7,12 @@ import { test } from 'node:test'
 // @ts-expect-error plain JavaScript module
 import { diffContracts, renderSummary } from '../scripts/contract-diff.mjs'
 // @ts-expect-error plain JavaScript module
-import { assertRef, parseRepository } from '../scripts/sync-contract.mjs'
+import { assertOpenApi, assertRef, parseRepository, planSync } from '../scripts/sync-contract.mjs'
 
-const spec = (extra: Record<string, unknown> = {}) => ({
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Spec = any
+
+const spec = (): Spec => ({
 	openapi: '3.0.3',
 	paths: {
 		'/a': {
@@ -21,23 +24,41 @@ const spec = (extra: Record<string, unknown> = {}) => ({
 		},
 	},
 	components: { schemas: { A: { type: 'object' } } },
-	...extra,
+})
+
+/** An operation whose request body and 200 response point at components */
+const withRefs = (body: Record<string, unknown>, response: Record<string, unknown> = { type: 'object' }): Spec => ({
+	openapi: '3.0.3',
+	paths: {
+		'/r': {
+			post: {
+				operationId: 'r-post',
+				requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/Body' } } } },
+				responses: { 200: { description: 'ok', content: { 'application/json': { schema: { $ref: '#/components/schemas/Reply' } } } } },
+			},
+		},
+	},
+	components: { schemas: { Body: body, Reply: response } },
 })
 
 test('an identical contract has no differences', () => {
 	const diff = diffContracts(spec(), spec())
 	assert.deepEqual([diff.requestChanged, diff.responseChanged, diff.statusChanges, diff.schemas.added, diff.schemas.removed, diff.schemas.changed], [[], [], [], [], [], []])
-	assert.match(renderSummary(diff), /Request side unchanged/)
+	assert.match(renderSummary(diff), /Request side: no difference found/)
 })
 
-test('key order does not count as a change', () => {
-	const reordered = spec({ components: { schemas: { A: { type: 'object' } } } })
-	assert.deepEqual(diffContracts(spec(), reordered).schemas.changed, [])
+test('the order of keys does not count as a change', () => {
+	const first = spec()
+	first.components.schemas.A = { type: 'object', properties: { x: { type: 'string' }, y: { type: 'integer' } }, required: ['x', 'y'] }
+	const second = spec()
+	second.components.schemas.A = { required: ['x', 'y'], properties: { y: { type: 'integer' }, x: { type: 'string' } }, type: 'object' }
+	assert.notEqual(JSON.stringify(first.components.schemas.A), JSON.stringify(second.components.schemas.A))
+	assert.deepEqual(diffContracts(first, second).schemas.changed, [])
 })
 
 test('a new response status is reported without touching the request side', () => {
 	const after = spec()
-	after.paths['/a'].get.responses = { 200: { description: 'ok' }, 422: { description: 'bad' } } as never
+	after.paths['/a'].get.responses = { 200: { description: 'ok' }, 422: { description: 'bad' } }
 	const diff = diffContracts(spec(), after)
 	assert.deepEqual(diff.responseChanged, ['a-get'])
 	assert.deepEqual(diff.requestChanged, [])
@@ -52,14 +73,91 @@ test('a changed parameter is reported as a request side change', () => {
 	assert.match(renderSummary(diff), /Request side changed/)
 })
 
+test('a change inside a referenced schema marks the operations that use it', () => {
+	const diff = diffContracts(
+		withRefs({ type: 'object', properties: { name: { type: 'string' } } }),
+		withRefs({ type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }, { type: 'object', properties: { id: { type: 'integer' } } }),
+	)
+	assert.deepEqual(diff.requestChanged, ['r-post'])
+	assert.deepEqual(diff.responseChanged, ['r-post'])
+	assert.deepEqual(diff.schemas.changed, ['Body', 'Reply'])
+})
+
+test('a change that is reached through another schema is found, and a cycle ends', () => {
+	const cyclic = (extra: unknown) => {
+		const document = withRefs({ $ref: '#/components/schemas/Node' })
+		document.components.schemas.Node = { type: 'object', properties: { next: { $ref: '#/components/schemas/Node' }, extra } }
+		return document
+	}
+	assert.deepEqual(diffContracts(cyclic({ type: 'string' }), cyclic({ type: 'string' })).requestChanged, [])
+	assert.deepEqual(diffContracts(cyclic({ type: 'string' }), cyclic({ type: 'integer' })).requestChanged, ['r-post'])
+})
+
+test('parameters of the path item, security and servers count as the request side', () => {
+	const change = (edit: (document: Spec) => void) => {
+		const after = spec()
+		edit(after)
+		return diffContracts(spec(), after).requestChanged
+	}
+	assert.deepEqual(change((d) => { d.paths['/a'].parameters = [{ name: 'tenant', in: 'header' }] }), ['a-get'])
+	assert.deepEqual(change((d) => { d.security = [{ basic: [] }] }), ['a-get'])
+	assert.deepEqual(change((d) => { d.servers = [{ url: 'https://other.example' }] }), ['a-get'])
+	assert.deepEqual(change((d) => { d.paths['/a'].get.responses = { 200: { description: 'other' } } }), [])
+})
+
+test('an operation that moved is not reported as having the same request side', () => {
+	const after = spec()
+	after.paths = { '/b': after.paths['/a'] }
+	const diff = diffContracts(spec(), after)
+	assert.deepEqual([diff.operations.moved, diff.requestChanged], [['a-get'], ['a-get']])
+	assert.doesNotMatch(renderSummary(diff), /no difference found/)
+})
+
+test('operations without an operationId are still counted and their removal is reported', () => {
+	const before = spec()
+	delete before.paths['/a'].get.operationId
+	const after = spec()
+	after.paths = {}
+	const diff = diffContracts(before, after)
+	assert.deepEqual([diff.operations.before, diff.operations.after, diff.operations.removed], [1, 0, ['GET /a']])
+})
+
+test('schema names that exist on every object are told apart', () => {
+	const before = spec()
+	const after = JSON.parse('{"openapi":"3.0.3","paths":{},"components":{"schemas":{"constructor":{},"toString":{},"__proto__":{}}}}')
+	const diff = diffContracts(before, after)
+	assert.deepEqual(diff.schemas.added, ['__proto__', 'constructor', 'toString'])
+	assert.deepEqual(diffContracts(after, before).schemas.removed, ['__proto__', 'constructor', 'toString'])
+})
+
 test('added and removed operations and schemas are listed', () => {
-	const after = spec({ components: { schemas: { B: {} } } })
-	after.paths = { '/b': { post: { operationId: 'b-post', responses: {} } } } as never
+	const after = spec()
+	after.components.schemas = { B: {} }
+	after.paths = { '/b': { post: { operationId: 'b-post', responses: {} } } }
 	const diff = diffContracts(spec(), after)
 	assert.deepEqual([diff.operations.added, diff.operations.removed], [['b-post'], ['a-get']])
 	assert.deepEqual([diff.schemas.added, diff.schemas.removed], [['B'], ['A']])
 	assert.match(renderSummary(diff), /imports one of these types by name/)
 	assert.match(renderSummary(diff), /Removed\*\* \(breaking/)
+})
+
+test('only an OpenAPI 3 document with an object of paths is accepted', () => {
+	assert.doesNotThrow(() => assertOpenApi({ openapi: '3.0.3', paths: {} }, 'x'))
+	for (const document of [null, [], 'x', { openapi: '2.0', paths: {} }, { openapi: '3.0.3' }, { openapi: '3.0.3', paths: null }, { openapi: '3.0.3', paths: [] }]) {
+		assert.throws(() => assertOpenApi(document, 'the contract'), /the contract is not an OpenAPI 3 document/)
+	}
+})
+
+test('plans the sync from the contract on disk, its record and its origin', () => {
+	const source = { sha256: 'aaa', commit: 'c1' }
+	assert.equal(planSync({ source, localSha256: 'aaa', fetchedSha256: 'aaa', commit: 'c1' }), 'none')
+	// same bytes from another commit, for example a release tag: only the origin moves
+	assert.equal(planSync({ source, localSha256: 'aaa', fetchedSha256: 'aaa', commit: 'c2' }), 'provenance')
+	// the file on disk was edited while the record still matches the fetched bytes
+	assert.equal(planSync({ source, localSha256: 'zzz', fetchedSha256: 'aaa', commit: 'c1' }), 'contract')
+	// the record is stale or the contract changed upstream
+	assert.equal(planSync({ source, localSha256: 'aaa', fetchedSha256: 'bbb', commit: 'c2' }), 'contract')
+	assert.equal(planSync({ source: { sha256: 'bbb', commit: 'c1' }, localSha256: 'aaa', fetchedSha256: 'aaa', commit: 'c1' }), 'contract')
 })
 
 test('accepts branches, tags and commits, and refuses anything else', () => {

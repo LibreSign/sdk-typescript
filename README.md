@@ -108,23 +108,43 @@ npm run test:package
 
 Run the **Sync contract** workflow (Actions > Sync contract > Run workflow) and
 give the branch, tag or commit of LibreSign to take `openapi-full.json` from;
-the default is `main`. It copies the file without editing it, records the
-commit and its SHA-256 in `openapi/source.json`, runs `generate`, `typecheck`,
-`test`, `build` and `test:package`, and opens the pull request
-`chore/sync-contract` (or updates it when it is already open). The pull request
-lists what changed in the contract and whether the requests the SDK sends
-changed. It never bumps the version, tags or publishes.
+the default is `main`. It always builds on the default branch of this
+repository, whichever branch it is started from.
+
+- The `prepare` job has a read-only token. It copies the file without editing
+  it, records the commit and its SHA-256 in `openapi/source.json`, and runs
+  `generate`, `typecheck`, `test`, `build` and `test:package`.
+- The `publish` job has the write token and runs none of that code. It checks
+  that only the contract files changed and that `openapi-full.json` matches the
+  SHA-256 in `source.json`, then pushes `chore/sync-contract` and opens the pull
+  request, or updates the open one that has the same head and the default
+  branch as base.
+
+The pull request lists what changed in the contract: operations added,
+removed or moved, whether the request side differs, the responses and statuses
+that changed, and the schemas. "Request side" is the method, path, parameters
+(of the operation and of the path item), request body, security and servers,
+with every `#/components` reference resolved. It never bumps the version, tags
+or publishes.
+
+Same bytes from another commit still count: if the contract is identical but
+the commit you ask for is not the recorded one (for example a release tag of
+the commit that was recorded from `main`), only the recorded commit in
+`source.json` moves, because the stable release gate reads it.
 
 Pushes made with the workflow token do not start the CI workflow: close and
 reopen the pull request to get its checks before merging.
 
-The same copy can be done locally; it needs network access and writes
-`build/sync-summary.md` with the same summary:
+The same copy can be done locally; it needs network access. Set
+`GITHUB_TOKEN` to avoid the anonymous rate limit of the GitHub API:
 
 ```sh
 node scripts/sync-contract.mjs main   # or a tag, a branch or a commit
 npm run generate
 ```
+
+`build/sync-summary.md` is written only when something changes. A run that
+finds everything in sync leaves any older copy of that file as it was.
 
 `npm test` fails when `openapi-full.json` does not match the hash in
 `source.json`.
