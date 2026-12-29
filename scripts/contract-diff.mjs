@@ -9,9 +9,10 @@
 // What is compared per operation: method and path, the parameters of the path
 // item and of the operation, the request body, security and servers for the
 // request side, and the responses for the response side. Every `$ref` into
-// `#/components` is resolved first, so a change inside a referenced schema
-// marks the operations that use it. A reference that cannot be resolved (for
-// example an external file) is compared by its text only.
+// `#/components` (nested pointers included) is followed, so a change inside a
+// referenced schema marks the operations that use it. A reference that cannot
+// be resolved (for example an external file) is compared by its text only.
+import { createHash } from 'node:crypto'
 
 const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']
 
@@ -27,28 +28,63 @@ function stable(value) {
 
 const unescapePointer = (part) => part.replaceAll('~1', '/').replaceAll('~0', '~')
 
-/** Replaces every local `$ref` by what it points to. A reference back into itself is cut. */
-function resolve(node, components, stack = []) {
-	if (Array.isArray(node)) {
-		return node.map((item) => resolve(item, components, stack))
+/** Follows a local `#/components/...` pointer one segment at a time. Undefined when any step is missing. */
+function lookup(ref, components) {
+	if (!ref.startsWith('#/components/')) {
+		return undefined
 	}
-	if (!node || typeof node !== 'object') {
-		return node
-	}
-	if (typeof node.$ref === 'string') {
-		const match = /^#\/components\/([^/]+)\/(.+)$/.exec(node.$ref)
-		const target = match && Object.hasOwn(components?.[match[1]] ?? {}, unescapePointer(match[2]))
-			? components[match[1]][unescapePointer(match[2])]
-			: undefined
-		if (target === undefined) {
-			return { $unresolved: node.$ref }
+	let node = components
+	for (const part of ref.slice('#/components/'.length).split('/').map(unescapePointer)) {
+		if (!node || typeof node !== 'object' || !Object.hasOwn(node, part)) {
+			return undefined
 		}
-		if (stack.includes(node.$ref)) {
-			return { $cycle: node.$ref }
-		}
-		return resolve(target, components, [...stack, node.$ref])
+		node = node[part]
 	}
-	return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, resolve(value, components, stack)]))
+	return node
+}
+
+const digest = (text) => createHash('sha256').update(text).digest('hex')
+
+/**
+ * A fingerprint of a node with every local `$ref` followed. Each referenced
+ * definition is fingerprinted once and reused, so shared references cost
+ * their size, not the size of the tree they would expand to. A reference back
+ * into itself counts as a cycle. Keywords next to a `$ref` are kept.
+ */
+function fingerprinter(components) {
+	const memo = new Map()
+	const stack = new Set()
+	const walk = (node) => {
+		if (Array.isArray(node)) {
+			return digest(`[${node.map(walk).join(',')}]`)
+		}
+		if (!node || typeof node !== 'object') {
+			return digest(JSON.stringify(node) ?? 'undefined')
+		}
+		const entries = Object.keys(node).sort().filter((key) => key !== '$ref')
+			.map((key) => `${JSON.stringify(key)}:${walk(node[key])}`)
+		let target = ''
+		if (typeof node.$ref === 'string') {
+			const ref = node.$ref
+			if (memo.has(ref)) {
+				target = memo.get(ref)
+			} else if (stack.has(ref)) {
+				target = digest(`cycle:${ref}`)
+			} else {
+				const found = lookup(ref, components)
+				if (found === undefined) {
+					target = digest(`unresolved:${ref}`)
+				} else {
+					stack.add(ref)
+					target = walk(found)
+					stack.delete(ref)
+					memo.set(ref, target)
+				}
+			}
+		}
+		return digest(`{ref:${target}|${entries.join(',')}}`)
+	}
+	return walk
 }
 
 /** The operationId, or the method and path for an operation that has none. */
@@ -79,18 +115,25 @@ export function diffContracts(before, after) {
 	// the definitions of the schemes in use are compared along with the names.
 	const schemesOf = (spec, security) => (security ?? []).flatMap((requirement) => Object.keys(requirement ?? {}))
 		.sort().map((name) => [name, Object.hasOwn(spec.components?.securitySchemes ?? {}, name) ? spec.components.securitySchemes[name] : null])
+	const fingerprints = new WeakMap()
+	const fingerprint = (spec) => {
+		if (!fingerprints.has(spec)) {
+			fingerprints.set(spec, fingerprinter(spec.components))
+		}
+		return fingerprints.get(spec)
+	}
 	const requestSide = (spec, { item, operation }) => {
 		const security = operation.security ?? spec.security
-		return stable(resolve([
+		return fingerprint(spec)([
 			item.parameters,
 			operation.parameters,
 			operation.requestBody,
 			security,
 			schemesOf(spec, security),
 			operation.servers ?? item.servers ?? spec.servers,
-		], spec.components))
+		])
 	}
-	const responseSide = (spec, { operation }) => stable(resolve(operation.responses, spec.components))
+	const responseSide = (spec, { operation }) => fingerprint(spec)(operation.responses)
 	for (const [id, old] of a) {
 		const next = b.get(id)
 		if (!next) {

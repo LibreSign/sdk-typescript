@@ -185,3 +185,36 @@ test('a changed security scheme definition marks the operations that use it', ()
 	const diff = diffContracts(make('basic'), make('bearer'))
 	assert.deepEqual(diff.requestChanged, ['a-get'])
 })
+
+test('a change below a component reached by a nested pointer is seen', () => {
+	const make = (max: number): Spec => {
+		const doc = withRefs({ type: 'object' })
+		doc.components.schemas.X = { properties: { value: { type: 'string', maxLength: max } } }
+		doc.paths['/r'].post.requestBody.content['application/json'].schema = { $ref: '#/components/schemas/X/properties/value' }
+		return doc
+	}
+	assert.deepEqual(diffContracts(make(5), make(9)).requestChanged, ['r-post'])
+})
+
+test('keywords next to a $ref count', () => {
+	const make = (max: number): Spec => {
+		const doc = withRefs({ type: 'string' })
+		doc.paths['/r'].post.requestBody.content['application/json'].schema = { $ref: '#/components/schemas/Body', maxLength: max }
+		return doc
+	}
+	assert.deepEqual(diffContracts(make(5), make(9)).requestChanged, ['r-post'])
+})
+
+test('schemas that reference each other twice per level do not blow up', () => {
+	const make = (last: string): Spec => {
+		const doc = withRefs({ type: 'object' })
+		doc.components.schemas.S0 = { type: last }
+		for (let i = 1; i <= 40; i++) {
+			doc.components.schemas[`S${i}`] = { a: { $ref: `#/components/schemas/S${i - 1}` }, b: { $ref: `#/components/schemas/S${i - 1}` } }
+		}
+		doc.paths['/r'].post.requestBody.content['application/json'].schema = { $ref: '#/components/schemas/S40' }
+		return doc
+	}
+	assert.deepEqual(diffContracts(make('string'), make('string')).requestChanged, [])
+	assert.deepEqual(diffContracts(make('string'), make('number')).requestChanged, ['r-post'])
+})
