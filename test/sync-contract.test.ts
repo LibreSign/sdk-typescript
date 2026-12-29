@@ -114,6 +114,42 @@ test('a cycle does not hide a change from an operation that reaches it by anothe
 	assert.deepEqual(diffContracts(mutual('string'), mutual('string')).requestChanged, [])
 })
 
+test('what a cycle contains does not depend on which operation walked it first', () => {
+	// a-get returns A, b-post accepts B, A -> B -> A. Pointing a-get at B
+	// instead changes its response only: b-post is the same operation.
+	const mutual = (returns: string): Spec => ({
+		openapi: '3.0.3',
+		paths: {
+			'/a': { get: { operationId: 'a-get', responses: { 200: { description: 'ok', content: { 'application/json': { schema: { $ref: `#/components/schemas/${returns}` } } } } } } },
+			'/b': { post: { operationId: 'b-post', requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/B' } } } }, responses: { 200: { description: 'ok' } } } },
+		},
+		components: { schemas: {
+			A: { type: 'object', properties: { b: { $ref: '#/components/schemas/B' } } },
+			B: { type: 'object', properties: { a: { $ref: '#/components/schemas/A' } } },
+		} },
+	})
+	const diff = diffContracts(mutual('A'), mutual('B'))
+	assert.deepEqual(diff.requestChanged, [])
+	assert.deepEqual(diff.responseChanged, ['a-get'])
+})
+
+test('a property named $ref is a property, and a large cyclic graph is walked in bounded time', () => {
+	const named = (type: string) => withRefs({ type: 'object', properties: { $ref: { type } } })
+	assert.deepEqual(diffContracts(named('string'), named('integer')).requestChanged, ['r-post'])
+	const wide = (type: string) => {
+		const document = withRefs({ $ref: '#/components/schemas/N0' })
+		for (let index = 0; index < 40; index++) {
+			document.components.schemas[`N${index}`] = {
+				type: 'object',
+				properties: { left: { $ref: `#/components/schemas/N${(index + 1) % 40}` }, right: { $ref: `#/components/schemas/N${(index + 2) % 40}` }, value: { type: index === 39 ? type : 'string' } },
+			}
+		}
+		return document
+	}
+	assert.deepEqual(diffContracts(wide('string'), wide('string')).requestChanged, [])
+	assert.deepEqual(diffContracts(wide('string'), wide('integer')).requestChanged, ['r-post'])
+})
+
 test('parameters of the path item, security and servers count as the request side', () => {
 	const change = (edit: (document: Spec) => void) => {
 		const after = spec()

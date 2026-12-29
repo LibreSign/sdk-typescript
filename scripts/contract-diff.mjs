@@ -46,62 +46,59 @@ function lookup(ref, components) {
 const digest = (text) => createHash('sha256').update(text).digest('hex')
 
 /**
- * A fingerprint of a node with every local `$ref` followed. A referenced
- * definition that does not run into a cycle is fingerprinted once and reused,
- * so shared references cost their size, not the size of the tree they would
- * expand to. A reference back into a definition being walked counts as a
- * cycle, and what depends on it is recomputed per walk instead of reused,
- * because its value would change with the point the walk entered the cycle.
- * Keywords next to a `$ref` are kept.
+ * A fingerprint of a node with every local `$ref` followed, independent of
+ * where a walk starts and of what was fingerprinted before.
+ *
+ * Each definition has a local digest: its content with every reference left
+ * as the reference text. The fingerprint of a node is its own local digest
+ * plus the local digests of every definition reachable from it, keyed by
+ * reference. Every definition is visited once per fingerprint, so a cycle ends
+ * without a marker and shared references cost their size, not the size of the
+ * tree they would expand to. A `$ref` counts as a reference only when its value
+ * is a string, so a property that happens to be named `$ref` is kept.
  */
 function fingerprinter(components) {
-	const memo = new Map()
-	const stack = new Set()
-	// References of the definitions still being walked that the current walk
-	// ran into. A result that depends on one of them is cut short by the cycle
-	// marker, so it is only valid for that walk and must not be reused.
-	let open = new Set()
-	const walk = (node) => {
+	const locals = new Map()
+	const scan = (node, refs) => {
 		if (Array.isArray(node)) {
-			return digest(`[${node.map(walk).join(',')}]`)
+			return digest(`[${node.map((item) => scan(item, refs)).join(',')}]`)
 		}
 		if (!node || typeof node !== 'object') {
 			return digest(JSON.stringify(node) ?? 'undefined')
 		}
-		const entries = Object.keys(node).sort().filter((key) => key !== '$ref')
-			.map((key) => `${JSON.stringify(key)}:${walk(node[key])}`)
-		let target = ''
-		if (typeof node.$ref === 'string') {
-			const ref = node.$ref
-			if (memo.has(ref)) {
-				target = memo.get(ref)
-			} else if (stack.has(ref)) {
-				open.add(ref)
-				target = digest(`cycle:${ref}`)
-			} else {
-				const found = lookup(ref, components)
-				if (found === undefined) {
-					target = digest(`unresolved:${ref}`)
-				} else {
-					const outer = open
-					open = new Set()
-					stack.add(ref)
-					target = walk(found)
-					stack.delete(ref)
-					open.delete(ref)
-					// Complete only when nothing above this reference was cut short.
-					if (open.size === 0) {
-						memo.set(ref, target)
-					}
-					for (const pending of outer) {
-						open.add(pending)
-					}
+		const entries = Object.keys(node).sort().map((key) => {
+			if (key === '$ref' && typeof node.$ref === 'string') {
+				refs.add(node.$ref)
+				return `"$ref":${digest(`ref:${node.$ref}`)}`
+			}
+			return `${JSON.stringify(key)}:${scan(node[key], refs)}`
+		})
+		return digest(`{${entries.join(',')}}`)
+	}
+	const localOf = (ref) => {
+		if (!locals.has(ref)) {
+			const refs = new Set()
+			const found = lookup(ref, components)
+			locals.set(ref, { refs, digest: found === undefined ? digest(`unresolved:${ref}`) : scan(found, refs) })
+		}
+		return locals.get(ref)
+	}
+	return (node) => {
+		const pending = new Set()
+		const own = scan(node, pending)
+		const reached = new Map()
+		for (const ref of pending) {
+			if (!reached.has(ref)) {
+				const local = localOf(ref)
+				reached.set(ref, local.digest)
+				for (const next of local.refs) {
+					pending.add(next)
 				}
 			}
 		}
-		return digest(`{ref:${target}|${entries.join(',')}}`)
+		const definitions = [...reached].sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)).map(([ref, value]) => `${ref}=${value}`)
+		return digest(`${own}|${definitions.join(',')}`)
 	}
-	return walk
 }
 
 /** The operationId, or the method and path for an operation that has none. */
