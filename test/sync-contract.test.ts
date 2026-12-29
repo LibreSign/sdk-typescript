@@ -174,3 +174,14 @@ test('reads the repository from the recorded origin', () => {
 	assert.equal(parseRepository('https://github.com/LibreSign/libresign.git'), 'LibreSign/libresign')
 	assert.throws(() => parseRepository('git@github.com:LibreSign/libresign.git'), /not a GitHub URL/)
 })
+
+test('a changed security scheme definition marks the operations that use it', () => {
+	const make = (scheme: string): Spec => {
+		const doc = spec()
+		doc.security = [{ basic_auth: [] }]
+		doc.components.securitySchemes = { basic_auth: { type: 'http', scheme } }
+		return doc
+	}
+	const diff = diffContracts(make('basic'), make('bearer'))
+	assert.deepEqual(diff.requestChanged, ['a-get'])
+})

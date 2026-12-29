@@ -75,13 +75,21 @@ export function diffContracts(before, after) {
 	const requestChanged = []
 	const responseChanged = []
 	const statusChanges = []
-	const requestSide = (spec, { item, operation }) => stable(resolve([
-		item.parameters,
-		operation.parameters,
-		operation.requestBody,
-		operation.security ?? spec.security,
-		operation.servers ?? item.servers ?? spec.servers,
-	], spec.components))
+	// Security requirements name their schemes instead of referencing them, so
+	// the definitions of the schemes in use are compared along with the names.
+	const schemesOf = (spec, security) => (security ?? []).flatMap((requirement) => Object.keys(requirement ?? {}))
+		.sort().map((name) => [name, Object.hasOwn(spec.components?.securitySchemes ?? {}, name) ? spec.components.securitySchemes[name] : null])
+	const requestSide = (spec, { item, operation }) => {
+		const security = operation.security ?? spec.security
+		return stable(resolve([
+			item.parameters,
+			operation.parameters,
+			operation.requestBody,
+			security,
+			schemesOf(spec, security),
+			operation.servers ?? item.servers ?? spec.servers,
+		], spec.components))
+	}
 	const responseSide = (spec, { operation }) => stable(resolve(operation.responses, spec.components))
 	for (const [id, old] of a) {
 		const next = b.get(id)
@@ -131,7 +139,7 @@ export function renderSummary(diff) {
 	if (diff.requestChanged.length) {
 		lines.push(`- **Request side changed**, which alters what the SDK sends: ${list(diff.requestChanged)}.`)
 	} else {
-		lines.push('- Request side: no difference found in method, path, parameters, request body, security or servers, with referenced schemas resolved, for the operations present in both versions.')
+		lines.push('- Request side: no difference found in method, path, parameters, request body, security (including the scheme definitions) or servers, with referenced schemas resolved, for the operations present in both versions.')
 	}
 	lines.push(`- Operations whose responses changed: ${diff.responseChanged.length}.`)
 	for (const { id, from, to } of diff.statusChanges) {
