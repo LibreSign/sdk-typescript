@@ -93,6 +93,27 @@ test('a change that is reached through another schema is found, and a cycle ends
 	assert.deepEqual(diffContracts(cyclic({ type: 'string' }), cyclic({ type: 'integer' })).requestChanged, ['r-post'])
 })
 
+test('a cycle does not hide a change from an operation that reaches it by another way', () => {
+	// An earlier operation returns A (A -> B -> A) and a later one accepts B. A
+	// change inside A must reach B's request side even though B was first
+	// walked while A was still open.
+	const mutual = (type: string): Spec => ({
+		openapi: '3.0.3',
+		paths: {
+			'/a': { get: { operationId: 'a-get', responses: { 200: { description: 'ok', content: { 'application/json': { schema: { $ref: '#/components/schemas/A' } } } } } } },
+			'/b': { post: { operationId: 'b-post', requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/B' } } } }, responses: { 200: { description: 'ok' } } } },
+		},
+		components: { schemas: {
+			A: { type: 'object', properties: { b: { $ref: '#/components/schemas/B' }, value: { type } } },
+			B: { type: 'object', properties: { a: { $ref: '#/components/schemas/A' } } },
+		} },
+	})
+	const diff = diffContracts(mutual('string'), mutual('integer'))
+	assert.deepEqual(diff.requestChanged, ['b-post'])
+	assert.deepEqual(diff.responseChanged, ['a-get'])
+	assert.deepEqual(diffContracts(mutual('string'), mutual('string')).requestChanged, [])
+})
+
 test('parameters of the path item, security and servers count as the request side', () => {
 	const change = (edit: (document: Spec) => void) => {
 		const after = spec()

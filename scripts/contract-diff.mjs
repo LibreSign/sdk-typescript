@@ -46,14 +46,21 @@ function lookup(ref, components) {
 const digest = (text) => createHash('sha256').update(text).digest('hex')
 
 /**
- * A fingerprint of a node with every local `$ref` followed. Each referenced
- * definition is fingerprinted once and reused, so shared references cost
- * their size, not the size of the tree they would expand to. A reference back
- * into itself counts as a cycle. Keywords next to a `$ref` are kept.
+ * A fingerprint of a node with every local `$ref` followed. A referenced
+ * definition that does not run into a cycle is fingerprinted once and reused,
+ * so shared references cost their size, not the size of the tree they would
+ * expand to. A reference back into a definition being walked counts as a
+ * cycle, and what depends on it is recomputed per walk instead of reused,
+ * because its value would change with the point the walk entered the cycle.
+ * Keywords next to a `$ref` are kept.
  */
 function fingerprinter(components) {
 	const memo = new Map()
 	const stack = new Set()
+	// References of the definitions still being walked that the current walk
+	// ran into. A result that depends on one of them is cut short by the cycle
+	// marker, so it is only valid for that walk and must not be reused.
+	let open = new Set()
 	const walk = (node) => {
 		if (Array.isArray(node)) {
 			return digest(`[${node.map(walk).join(',')}]`)
@@ -69,16 +76,26 @@ function fingerprinter(components) {
 			if (memo.has(ref)) {
 				target = memo.get(ref)
 			} else if (stack.has(ref)) {
+				open.add(ref)
 				target = digest(`cycle:${ref}`)
 			} else {
 				const found = lookup(ref, components)
 				if (found === undefined) {
 					target = digest(`unresolved:${ref}`)
 				} else {
+					const outer = open
+					open = new Set()
 					stack.add(ref)
 					target = walk(found)
 					stack.delete(ref)
-					memo.set(ref, target)
+					open.delete(ref)
+					// Complete only when nothing above this reference was cut short.
+					if (open.size === 0) {
+						memo.set(ref, target)
+					}
+					for (const pending of outer) {
+						open.add(pending)
+					}
 				}
 			}
 		}

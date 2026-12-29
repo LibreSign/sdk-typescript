@@ -8,8 +8,8 @@
 # Two jobs, so that nothing that installs or runs third-party code can write:
 # `prepare` has a read-only token and does the copy, the install, the generation
 # and the checks; `publish` has the write token, runs none of that code, checks
-# that what it received is the contract that `source.json` describes, and only
-# then pushes and opens the pull request.
+# that what it received is the contract LibreSign has at the commit that
+# `source.json` records, and only then pushes and opens the pull request.
 name: Sync contract
 
 on:
@@ -114,14 +114,31 @@ jobs:
             'openapi/openapi-full.json openapi/source.json '|'openapi/source.json ') ;;
             *) echo "Unexpected changes: $changed" >&2; exit 1 ;;
           esac
-          # And the contract must be the one source.json describes.
-          node -e '
-            const { createHash } = require("node:crypto"), { readFileSync } = require("node:fs")
+          # The contract must be the one source.json describes, and source.json
+          # must point at the same repository and path as on the default branch.
+          # Then it is fetched again from LibreSign at the recorded commit and
+          # compared byte for byte: the artifact comes from a job that ran
+          # dependency code, so a matching pair of files proves nothing by itself.
+          # This step runs no dependency code.
+          git show HEAD:openapi/source.json > "$RUNNER_TEMP/trusted-source.json"
+          node --input-type=module -e '
+            import { createHash } from "node:crypto"
+            import { readFileSync } from "node:fs"
+            const fail = (message) => { console.error(message); process.exit(1) }
+            const trusted = JSON.parse(readFileSync(process.argv[1], "utf8"))
             const source = JSON.parse(readFileSync("openapi/source.json", "utf8"))
-            const sha = createHash("sha256").update(readFileSync("openapi/openapi-full.json")).digest("hex")
-            if (sha !== source.sha256) { console.error("openapi-full.json does not match source.json"); process.exit(1) }
-            if (!/^[0-9a-f]{40}$/.test(source.commit)) { console.error("source.json commit is not a full SHA"); process.exit(1) }
-          '
+            const received = readFileSync("openapi/openapi-full.json")
+            const sha = createHash("sha256").update(received).digest("hex")
+            if (sha !== source.sha256) fail("openapi-full.json does not match source.json")
+            if (!/^[0-9a-f]{40}$/.test(source.commit)) fail("source.json commit is not a full SHA")
+            if (source.repository !== trusted.repository || source.path !== trusted.path) fail("source.json points somewhere else than the default branch")
+            const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)$/.exec(trusted.repository)
+            if (!match) fail("repository is not a GitHub URL")
+            const url = `https://raw.githubusercontent.com/${match[1]}/${match[2]}/${source.commit}/${trusted.path}`
+            const response = await fetch(url, { signal: AbortSignal.timeout(120000) })
+            if (!response.ok) fail(`${url} answered HTTP ${response.status}`)
+            if (!Buffer.from(await response.arrayBuffer()).equals(received)) fail("openapi-full.json differs from LibreSign at the recorded commit")
+          ' "$RUNNER_TEMP/trusted-source.json"
 
       - name: Push the branch and open or update the pull request
         env:
@@ -147,7 +164,7 @@ jobs:
             echo
             echo '## Verification'
             echo
-            echo 'The `prepare` job ran these before anything was pushed, and all passed: `npm run generate`, `npm run typecheck`, `npm test`, `npm run build` and `npm run test:package`. The `publish` job then checked that `openapi-full.json` matches the SHA-256 in `source.json` and that nothing else changed.'
+            echo 'The `prepare` job ran these before anything was pushed, and all passed: `npm run generate`, `npm run typecheck`, `npm test`, `npm run build` and `npm run test:package`. The `publish` job then checked that nothing else changed, that `openapi-full.json` matches the SHA-256 in `source.json`, and that it is byte for byte what LibreSign has at the recorded commit.'
             echo
             echo 'Not run: `npm run test:live`, which needs a Nextcloud instance. Pushes made with the workflow token do not start the CI workflow, so close and reopen this pull request to get its checks (DCO, reuse, test) before merging.'
             echo

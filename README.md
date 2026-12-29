@@ -115,8 +115,10 @@ repository, whichever branch it is started from.
   it, records the commit and its SHA-256 in `openapi/source.json`, and runs
   `generate`, `typecheck`, `test`, `build` and `test:package`.
 - The `publish` job has the write token and runs none of that code. It checks
-  that only the contract files changed and that `openapi-full.json` matches the
-  SHA-256 in `source.json`, then pushes `chore/sync-contract` and opens the pull
+  that only the contract files changed, that `openapi-full.json` matches the
+  SHA-256 in `source.json`, and that it is byte for byte what LibreSign has at
+  the recorded commit (fetched again, from the repository and path the default
+  branch records), then pushes `chore/sync-contract` and opens the pull
   request, or updates the open one that has the same head and the default
   branch as base.
 
