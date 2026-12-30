@@ -106,21 +106,27 @@ npm run test:package
 
 ### Update the API contract
 
-Run the **Sync contract** workflow (Actions > Sync contract > Run workflow) and
-give the branch, tag or commit of LibreSign to take `openapi-full.json` from;
-the default is `main`. It always builds on the default branch of this
-repository, whichever branch it is started from.
+The **Sync contract** workflow starts in two ways: by hand (Actions > Sync
+contract > Run workflow, giving the branch, tag or commit of LibreSign to take
+`openapi-full.json` from; the default is `main`), or by LibreSign, whose merge
+into `main` that changes `openapi-full.json` sends a `repository_dispatch` of
+type `openapi-updated` with the commit in `client_payload.ref`. It always builds
+on the default branch of this repository, whichever branch it is started from.
 
-- The `prepare` job has a read-only token. It copies the file without editing
-  it, records the commit and its SHA-256 in `openapi/source.json`, and runs
-  `generate`, `typecheck`, `test`, `build` and `test:package`.
-- The `publish` job has the write token and runs none of that code. It checks
-  that only the contract files changed, that `openapi-full.json` matches the
-  SHA-256 in `source.json`, and that it is byte for byte what LibreSign has at
-  the recorded commit (fetched again, from the repository and path the default
-  branch records), then pushes `chore/sync-contract` and opens the pull
-  request, or updates the open one that has the same head and the default
-  branch as base.
+- `sync` has a read-only token. It copies the file without editing it and
+  records the commit and its SHA-256 in `openapi/source.json`.
+- `build` (`generate`, `typecheck`, `build`, `test:package`) and `test`
+  (`generate`, `test`) run in parallel on that result, each with a read-only
+  token.
+- `publish` runs none of that code. It checks that only the contract files
+  changed, that `openapi-full.json` matches the SHA-256 in `source.json`, and
+  that it is byte for byte what LibreSign has at the recorded commit (fetched
+  again, from the repository and path the default branch records). Then it
+  pushes `chore/sync-contract` and opens the pull request, or updates the open
+  one that has the same head and the default branch as base, using the token of
+  the workflow App (`WORKFLOW_SYNC_APP_CLIENT_ID` variable and
+  `WORKFLOW_SYNC_APP_PRIVATE_KEY` secret of this repository, with contents and
+  pull requests write access to it).
 
 The pull request lists what changed in the contract: operations added,
 removed or moved, whether the request side differs, the responses and statuses
@@ -134,8 +140,8 @@ the commit you ask for is not the recorded one (for example a release tag of
 the commit that was recorded from `main`), only the recorded commit in
 `source.json` moves, because the stable release gate reads it.
 
-Pushes made with the workflow token do not start the CI workflow: close and
-reopen the pull request to get its checks before merging.
+Because the branch is pushed with the App token and not with `GITHUB_TOKEN`, the
+CI of this repository runs on the pull request on its own.
 
 The same copy can be done locally; it needs network access. Set
 `GITHUB_TOKEN` to avoid the anonymous rate limit of the GitHub API:
