@@ -13,6 +13,10 @@ updates:
     directory: /
     patterns: ["*"]
     multi-ecosystem-group: all-dependencies
+    ignore:
+      # TypeScript 7 has no compiler API, which tsup needs to build the type declarations.
+      - dependency-name: typescript
+        versions: [">=7"]
 
   - package-ecosystem: github-actions
     directory: /
